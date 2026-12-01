@@ -39,7 +39,9 @@ jobs:
           actions-cache-folder: emsdk-cache-${{ matrix.variant }}
 
       - name: Fetch pinned OCCT (V8_0_2)
-        run: ./scripts/fetch-occt.sh
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/fetch-occt.sh
 
       - name: Configure
         run: |
