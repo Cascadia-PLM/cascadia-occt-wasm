@@ -1,0 +1,6 @@
+* text=auto eol=lf
+
+dist/*.wasm binary
+dist/*.js text
+test/*.stp text
+test/*.brep text

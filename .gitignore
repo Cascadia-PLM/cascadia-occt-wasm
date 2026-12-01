@@ -1,0 +1,9 @@
+# build outputs
+build/
+emsdk/
+occt/
+node_modules/
+
+# local test output
+test/out/
+*.log
