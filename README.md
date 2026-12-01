@@ -6,7 +6,7 @@ CAD pipeline. Two variants are produced from one project:
 | Variant | Artifacts | Purpose |
 |---|---|---|
 | **importer** (default) | `occt-import-js.js`, `occt-import-js.wasm` | STEP / IGES / BREP → JSON meshes (fork of [kovacsv/occt-import-js](https://github.com/kovacsv/occt-import-js), MIT) |
-| **converter** (`-DOCCT_BUILD_CONVERTER=ON`) | `occt-convert.js`, `occt-convert.wasm` | STEP / IGES bytes → **GLB** file (XCAF reader + tessellation + `RWGltf_CafWriter`), including assembly names/colours, optionally plus a **PNG thumbnail** rendered by a built-in CPU rasteriser (no OpenGL/Xvfb/browser) |
+| **converter** (`-DOCCT_BUILD_CONVERTER=ON`) | `occt-convert.js`, `occt-convert.wasm` | STEP / IGES bytes → **GLB** file (XCAF reader + tessellation + `RWGltf_CafWriter`), including assembly names/colours, optionally plus a **PNG thumbnail** rendered by a built-in CPU rasteriser (no OpenGL/Xvfb/browser) and/or a **binary/ASCII STL** |
 
 Both run in Node.js and in browsers (WebAssembly + `-fwasm-exceptions`).
 
@@ -59,7 +59,9 @@ occt._free(ptr);
 ```
 
 `ConvertStepToGlb` / `ConvertIgesToGlb` return `0` on success, non-zero for read / transfer /
-empty-shape / write / exception / invalid-input failures.
+empty-shape / write / exception / invalid-input failures. `deflectionMm` controls tessellation
+(0.5 mm is a good viewer default), and the GLB carries the XCAF assembly tree and materials.
+
 ### Thumbnail (PNG) in the same call
 
 `ConvertStepToGlbWithThumbnail` / `ConvertIgesToGlbWithThumbnail` write the GLB **and** a PNG
@@ -88,6 +90,56 @@ Return codes are shared with the GLB-only entry points: `0` success, `1` read fa
 Diagnostics: `GetLastThumbnailMs()` and `GetLastThumbnailBreakdown()` return the duration and the
 per-phase timings (`labels/count/fill/raster/png`) of the last thumbnail pass.
 
+### GLB primitive merging
+
+The writer uses `RWGltf_CafWriter::SetMergeFaces(true)`: faces are merged into one primitive per
+material instead of one primitive per CAD face. Converters get ~99% fewer primitives and a 40-46%
+smaller GLB without changing the triangle count, materials or colours:
+
+| Model | primitives before -> after | GLB size before -> after |
+|---|---|---|
+| 17.5 MB STEP (gear tank) | 34,899 -> 94 | 12,340,756 -> 6,718,948 B |
+| 53.3 MB STEP (plasma CNC master assembly) | 43,190 -> 555 | 25,022,380 -> 14,922,028 B |
+| 91.6 MB IGES (plasma CNC master assembly) | 43,175 -> 672 | 25,112,176 -> 14,271,696 B |
+
+The thumbnail PNG is byte-identical before/after merging (colours preserved); the 512x512
+thumbnail pass takes ~0.28-0.35 s for the gear tank and ~0.9 s for the 91.6 MB IGES model.
+
+### GLB node names
+
+Node names use `RWMesh_NameFormat_InstanceOrProduct` by default: the instance name when available,
+the product name otherwise, so duplicated CAD names normally gain instance suffixes
+(`Slot:3`, `Baseframe_ASSY.1`, `Box_Riser.2`). `SetNodeNameFormat(mode)` / `GetNodeNameFormat()`
+expose the OCCT naming modes (`0` Empty, `1` Product, `2` Instance, `3` InstanceOrProduct default,
+`4` ProductOrInstance, `5` ProductAndInstance, `6` ProductAndInstanceAndOcaf). Measured on the
+17.5 MB gear tank (102 GLB nodes):
+
+| mode | unique names | duplicate groups | example |
+|---|---|---|---|
+| 1 Product | 32 | 22 | `Slot` |
+| 2 Instance | 67 | 16 | `Slot:3` |
+| 3 InstanceOrProduct (default) | 67 | 16 | `Slot:3` |
+| 5 ProductAndInstance | 68 | 16 | `Slot [Slot:3]` |
+| 6 ProductAndInstanceAndOcaf | 69 | 17 | `Slot [Slot:3] [0:1:1:2:1]` |
+
+No mode guarantees unique node names when the CAD data itself repeats instance names
+(`10218:1` x7 on the gear tank), so the Node post-processor should still assign
+`cascadiaNodeKey` / `cadMetadata.nodes`.
+
+### STL export (Python CAD worker parity)
+
+`ConvertStepToStl(bytes, len, outPath, deflectionMm, binary)` and `ConvertIgesToStl(...)` write
+binary (`binary=true`) or ASCII (`binary=false`) STL through `StlAPI_Writer`, reusing the same
+tessellation (`deflectionMm`). Return codes are shared with the GLB entry points (`0` ok, `1` read,
+`2` transfer, `3` empty shape, `4` write, `5` exception, `6` invalid input, `8` out-of-memory).
+
+Each call imports and tessellates the model, so a job that needs GLB + STL + thumbnail pays the
+import cost once per call (compose the per-call API; caching the source in Node is the caller's
+choice). Measured on the 17.5 MB gear tank (953,678 triangles): binary STL 47,683,984 B (~10 s),
+ASCII STL 302,856,499 B (~17.5 s); on the 53.3 MB STEP: binary 50,273,484 B (~30 s), ASCII
+321,824,756 B (~36 s). Binary output size is exactly `84 + 50 * triangles`; both formats are
+deterministic.
+
 ## Memory and large models
 
 The artifacts are **wasm32** builds, so the hard address-space ceiling is **4 GiB** per module
@@ -107,9 +159,9 @@ Measured limits (Windows, 16 cores, `-Oz`, single-threaded wasm):
 
 | Input | Result | Peak wasm heap | Notes |
 |---|---|---|---|
-| 17.5 MB STEP (gear tank) | rc 0, GLB 12,340,756 B, 102 nodes / 85 meshes / 953,678 tris | ~0.9 GiB | GLB + 512² PNG ~15-28 s |
-| 53.3 MB STEP (plasma CNC master assembly) | rc 0, GLB 25,022,380 B, 667 nodes / 555 meshes / 1,005,471 tris | ~2.3 GiB | ~45-60 s; a few benign `RWGltf_CafWriter skipped node ... without geometry data` warnings |
-| 91.6 MB IGES (241,057 entities) | rc 0, GLB 25,112,176 B, 627 nodes / 551 meshes / 53 materials / 1,009,971 tris | ~2.8 GiB | ~72 s GLB-only / ~114 s with PNG; same benign empty-node warnings |
+| 17.5 MB STEP (gear tank) | rc 0, GLB 6,718,948 B, 102 nodes / 85 meshes / 6 materials / 953,678 tris / 94 primitives | ~1.0 GiB | GLB + 512² PNG ~14-20 s; binary STL ~10 s |
+| 53.3 MB STEP (plasma CNC master assembly) | rc 0, GLB 14,922,028 B, 667 nodes / 555 meshes / 1,005,481 tris / 555 primitives | ~2.4 GiB | GLB + PNG ~31 s; binary STL ~30 s; benign `RWGltf_CafWriter skipped node ... without geometry data` warnings |
+| 91.6 MB IGES (241,057 entities) | rc 0, GLB 14,271,696 B, 627 nodes / 551 meshes / 53 materials / 1,009,968 tris / 672 primitives | ~2.8 GiB | ~64 s GLB + PNG; same benign empty-node warnings |
 
 With a 2 GiB ceiling the large models abort with a wasm OOB trap (`memory access out of bounds`)
 during the import/transfer phase instead of returning a clean error, which is why 4 GiB is required.
@@ -118,8 +170,7 @@ pointers, some slowdown, newer runtime support); it only raises the ceiling, so 
 import remains the primary lever.
 
 Recommendation for the PDM: run **one conversion at a time** per process; for a 53-91 MB model
-budget ~3 GiB RSS for the wasm instance plus the Node process overhead (~0.2 GiB). `deflectionMm` controls tessellation
-(0.5 mm is a good viewer default). The GLB carries the XCAF assembly tree and materials.
+budget ~3 GiB RSS for the wasm instance plus the Node process overhead (~0.2 GiB).
 
 ## Build from source
 
@@ -156,7 +207,7 @@ Notes:
 
 ```bash
 node test/import.test.mjs     # importer: JSON shape, hierarchy, determinism
-node test/convert.test.mjs    # converter: rc=0, GLB magic, node/mesh/material stats, determinism, PNG thumbnail
+node test/convert.test.mjs    # converter: rc=0, GLB magic, node/mesh/material stats, determinism, PNG thumbnail, STL binary/ASCII, node-name modes
 ```
 
 Fixtures: `test/cube.stp` (from the upstream `occt-import-js` test suite).

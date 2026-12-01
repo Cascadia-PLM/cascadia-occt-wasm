@@ -55,10 +55,12 @@ set (OcctToolkits
 )
 
 if (OCCT_BUILD_CONVERTER)
-	# GLB writer (RWGltf_CafWriter) and its RWMesh infrastructure.
+	# GLB writer (RWGltf_CafWriter), its RWMesh infrastructure, and the STL
+	# writer (StlAPI_Writer/RWStl) used for the Python-worker parity export.
 	list (APPEND OcctToolkits
 		DataExchange/TKDEGLTF
 		DataExchange/TKRWMesh
+		DataExchange/TKDESTL
 	)
 	# RWGltf_CafWriter needs RapidJSON (header-only, not bundled with OCCT).
 	# A pinned copy (v1.1.0, MIT) is vendored in third_party/rapidjson; override

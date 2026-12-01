@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <new>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <IGESCAFControl_Reader.hxx>
@@ -25,6 +27,8 @@
 #include <Poly_Triangulation.hxx>
 #include <Quantity_Color.hxx>
 #include <RWGltf_CafWriter.hxx>
+#include <RWMesh_NameFormat.hxx>
+#include <StlAPI_Writer.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPControl_Reader.hxx>
 #include <NCollection_DataMap.hxx>
@@ -36,6 +40,7 @@
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Compound.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <UnitsMethods_LengthUnit.hxx>
@@ -45,6 +50,9 @@
 #include <XCAFDoc_ShapeTool.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
+
+// GLB node name format (RWMesh_NameFormat value, default 3 = InstanceOrProduct).
+static int g_nodeNameFormat = 3;
 
 // Result codes returned to JavaScript (0 == success).
 enum ConvertResult
@@ -57,7 +65,9 @@ enum ConvertResult
     ConvertResult_Exception      = 5,
     ConvertResult_InvalidInput   = 6,
     //! The GLB was written successfully, but the thumbnail pass failed.
-    ConvertResult_ThumbnailFailed = 7
+    ConvertResult_ThumbnailFailed = 7,
+    //! A stage could not allocate memory (wasm heap exhausted).
+    ConvertResult_TooLarge = 8
 };
 
 // ---------------------------------------------------------------------------
@@ -164,10 +174,63 @@ static int BuildDocumentFromIges (const uint8_t* bytes, int len, double deflecti
 static int WriteDocumentToGlb (const Handle (TDocStd_Document)& document, const char* outPath)
 {
     RWGltf_CafWriter writer (TCollection_AsciiString (outPath), true);
+    // Merge per-face primitives into one primitive per material: the viewer builds
+    // edge overlays per primitive, so fewer primitives is dramatically cheaper.
+    writer.SetMergeFaces (true);
+    // Instance name when available, product name otherwise (OCCT default, set
+    // explicitly so the behaviour is documented).
+    writer.SetNodeNameFormat (static_cast<RWMesh_NameFormat> (g_nodeNameFormat));
     NCollection_IndexedDataMap<TCollection_AsciiString, TCollection_AsciiString> fileInfo;
     fileInfo.Add (TCollection_AsciiString ("generator"),
                   TCollection_AsciiString ("occt-convert-js (OCCT 8.0.2)"));
     if (!writer.Perform (document, fileInfo, Message_ProgressRange ())) {
+        return ConvertResult_WriteFailed;
+    }
+    return ConvertResult_Ok;
+}
+
+// ---------------------------------------------------------------------------
+// STL export (parity with the Python CAD worker, which emits GLB + STL)
+// ---------------------------------------------------------------------------
+
+static TopoDS_Shape BuildFreeShapesCompound (const Handle (TDocStd_Document)& document)
+{
+    Handle (XCAFDoc_ShapeTool) shapeTool = XCAFDoc_DocumentTool::ShapeTool (document->Main ());
+    if (shapeTool.IsNull ()) {
+        return TopoDS_Shape ();
+    }
+    NCollection_Sequence<TDF_Label> freeShapes;
+    shapeTool->GetFreeShapes (freeShapes);
+    if (freeShapes.IsEmpty ()) {
+        return TopoDS_Shape ();
+    }
+
+    TopoDS_Compound compound;
+    BRep_Builder builder;
+    builder.MakeCompound (compound);
+    bool hasShape = false;
+    for (int labelIndex = 1; labelIndex <= freeShapes.Length (); labelIndex++) {
+        const TopoDS_Shape shape = shapeTool->GetShape (freeShapes.Value (labelIndex));
+        if (shape.IsNull ()) {
+            continue;
+        }
+        builder.Add (compound, shape);
+        hasShape = true;
+    }
+    return hasShape ? compound : TopoDS_Shape ();
+}
+
+// The document shapes were already tessellated at deflectionMm by MeshDocument();
+// StlAPI_Writer reuses that triangulation (it does not re-mesh).
+static int WriteDocumentToStl (const Handle (TDocStd_Document)& document, const char* outPath, bool binary)
+{
+    const TopoDS_Shape compound = BuildFreeShapesCompound (document);
+    if (compound.IsNull ()) {
+        return ConvertResult_EmptyShape;
+    }
+    StlAPI_Writer writer;
+    writer.ASCIIMode () = !binary;
+    if (!writer.Write (compound, outPath, Message_ProgressRange ())) {
         return ConvertResult_WriteFailed;
     }
     return ConvertResult_Ok;
@@ -828,6 +891,76 @@ int ConvertIgesToGlb (const uint8_t* bytes, int len, const char* outPath, double
     }
 }
 
+//! Selects the GLB node name format (0=Empty, 1=Product, 2=Instance,
+//! 3=InstanceOrProduct (default), 4=ProductOrInstance, 5=ProductAndInstance,
+//! 6=ProductAndInstanceAndOcaf).  Returns the previous value, or -1 for an
+//! invalid mode.
+int SetNodeNameFormat (int theFormat)
+{
+    if (theFormat < 0 || theFormat > 6) {
+        return -1;
+    }
+    const int aPrevious = g_nodeNameFormat;
+    g_nodeNameFormat = theFormat;
+    return aPrevious;
+}
+
+//! Returns the current GLB node name format (RWMesh_NameFormat value).
+int GetNodeNameFormat ()
+{
+    return g_nodeNameFormat;
+}
+
+// ---------------------------------------------------------------------------
+// Public conversion entry points (STL only; GLB + STL can be composed by the
+// caller with two calls, importing the model once per call).
+// ---------------------------------------------------------------------------
+
+int ConvertStepToStl (const uint8_t* bytes, int len, const char* outPath, double deflectionMm, bool binary)
+{
+    if (bytes == nullptr || len <= 0 || outPath == nullptr) {
+        return ConvertResult_InvalidInput;
+    }
+    if (!(deflectionMm > 0.0)) {
+        return ConvertResult_InvalidInput;
+    }
+    try {
+        Handle (TDocStd_Document) document;
+        const int buildResult = BuildDocumentFromStep (bytes, len, deflectionMm, document);
+        if (buildResult != ConvertResult_Ok) {
+            return buildResult;
+        }
+        return WriteDocumentToStl (document, outPath, binary);
+    } catch (const std::bad_alloc&) {
+        return ConvertResult_TooLarge;
+    } catch (...) {
+        return ConvertResult_Exception;
+    }
+}
+
+int ConvertIgesToStl (const uint8_t* bytes, int len, const char* outPath, double deflectionMm, bool binary)
+{
+    if (bytes == nullptr || len <= 0 || outPath == nullptr) {
+        return ConvertResult_InvalidInput;
+    }
+    if (!(deflectionMm > 0.0)) {
+        return ConvertResult_InvalidInput;
+    }
+    try {
+        Handle (TDocStd_Document) document;
+        const int buildResult = BuildDocumentFromIges (bytes, len, deflectionMm, document);
+        if (buildResult != ConvertResult_Ok) {
+            return buildResult;
+        }
+        return WriteDocumentToStl (document, outPath, binary);
+    } catch (const std::bad_alloc&) {
+        return ConvertResult_TooLarge;
+    } catch (...) {
+        std::remove ("/tmp/occt-convert-input.igs");
+        return ConvertResult_Exception;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Public conversion entry points (GLB + PNG thumbnail)
 // ---------------------------------------------------------------------------
@@ -932,12 +1065,31 @@ static int ConvertIgesToGlbWithThumbnailFromPtr (uintptr_t bytesPtr, int len, co
                                           thumbWidth, thumbHeight, deflectionMm);
 }
 
+static int ConvertStepToStlFromPtr (uintptr_t bytesPtr, int len, const std::string& outPath,
+                                       double deflectionMm, bool binary)
+{
+    return ConvertStepToStl (reinterpret_cast<const uint8_t*> (bytesPtr), len, outPath.c_str (),
+                             deflectionMm, binary);
+}
+
+static int ConvertIgesToStlFromPtr (uintptr_t bytesPtr, int len, const std::string& outPath,
+                                       double deflectionMm, bool binary)
+{
+    return ConvertIgesToStl (reinterpret_cast<const uint8_t*> (bytesPtr), len, outPath.c_str (),
+                             deflectionMm, binary);
+}
+
 EMSCRIPTEN_BINDINGS (occtconvert)
 {
     emscripten::function ("ConvertStepToGlb", &ConvertStepToGlbFromPtr);
     emscripten::function ("ConvertIgesToGlb", &ConvertIgesToGlbFromPtr);
     emscripten::function ("ConvertStepToGlbWithThumbnail", &ConvertStepToGlbWithThumbnailFromPtr);
     emscripten::function ("ConvertIgesToGlbWithThumbnail", &ConvertIgesToGlbWithThumbnailFromPtr);
+    emscripten::function ("ConvertStepToStl", &ConvertStepToStlFromPtr);
+    emscripten::function ("ConvertIgesToStl", &ConvertIgesToStlFromPtr);
+
+    emscripten::function ("SetNodeNameFormat", &SetNodeNameFormat);
+    emscripten::function ("GetNodeNameFormat", &GetNodeNameFormat);
     emscripten::function ("GetLastThumbnailMs", &GetLastThumbnailMs);
     emscripten::function ("GetLastThumbnailBreakdown", &GetLastThumbnailBreakdown);
 }

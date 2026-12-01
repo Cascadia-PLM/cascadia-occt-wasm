@@ -92,9 +92,35 @@ const pngHeight = png.readUInt32BE(20);
 if (pngWidth !== 128 || pngHeight !== 128) fail('thumbnail size mismatch ' + pngWidth + 'x' + pngHeight);
 const thumbnailMs = occt.GetLastThumbnailMs();
 if (typeof thumbnailMs !== 'number' || !(thumbnailMs > 0)) fail('GetLastThumbnailMs returned ' + thumbnailMs);
+
+// STL parity export (binary + ascii).
+const stlBinPath = '/tmp/cube.bin.stl';
+const stlBinRc = occt.ConvertStepToStl(ptr, bytes.length, stlBinPath, 0.5, true);
+if (stlBinRc !== 0) fail('ConvertStepToStl(binary) returned ' + stlBinRc);
+const stlBin = Buffer.from(occt.FS.readFile(stlBinPath));
+occt.FS.unlink(stlBinPath);
+if (stlBin.length < 84) fail('binary STL too short');
+const stlTriangles = stlBin.readUInt32LE(80);
+if (stlTriangles < 1) fail('binary STL has no triangles');
+if (stlBin.length !== 84 + 50 * stlTriangles) fail('binary STL size mismatch');
+
+const stlAsciiPath = '/tmp/cube.ascii.stl';
+const stlAsciiRc = occt.ConvertStepToStl(ptr, bytes.length, stlAsciiPath, 0.5, false);
+if (stlAsciiRc !== 0) fail('ConvertStepToStl(ascii) returned ' + stlAsciiRc);
+const stlAscii = Buffer.from(occt.FS.readFile(stlAsciiPath));
+occt.FS.unlink(stlAsciiPath);
+if (!/^\s*solid/i.test(stlAscii.toString('utf8', 0, 64))) fail('ascii STL missing solid header');
+if (!stlAscii.includes('facet normal')) fail('ascii STL has no facets');
+
+// Node name format selector is exposed and the default is InstanceOrProduct (3).
+if (typeof occt.SetNodeNameFormat !== 'function') fail('SetNodeNameFormat is not exposed');
+if (occt.GetNodeNameFormat() !== 3) fail('unexpected default node name format');
+if (occt.SetNodeNameFormat(3) !== 3) fail('SetNodeNameFormat did not return the previous value');
+
 occt._free(ptr);
 
 console.log(JSON.stringify({
   ok: true, ms, glbBytes: glb.length, sha256: shaA, deterministic: true, ...stats,
-  thumbnail: { width: pngWidth, height: pngHeight, bytes: png.length, thumbnailMs: Math.round(thumbnailMs) }
+  thumbnail: { width: pngWidth, height: pngHeight, bytes: png.length, thumbnailMs: Math.round(thumbnailMs) },
+  stl: { binaryBytes: stlBin.length, triangles: stlTriangles, asciiBytes: stlAscii.length }
 }, null, 2));
