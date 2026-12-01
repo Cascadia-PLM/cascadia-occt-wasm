@@ -78,6 +78,23 @@ const stats = glbStats(glb);
 if (stats.nodes < 1) fail('GLB has no nodes');
 if (stats.meshes < 1) fail('GLB has no meshes');
 if (stats.triangles < 1) fail('GLB has no triangles');
+
+// GLB + PNG thumbnail in one call.
+const thumbRc = occt.ConvertStepToGlbWithThumbnail(
+  ptr, bytes.length, '/tmp/cube-thumb.glb', '/tmp/cube.png', 128, 128, 0.5);
+if (thumbRc !== 0) fail('ConvertStepToGlbWithThumbnail returned ' + thumbRc);
+const png = Buffer.from(occt.FS.readFile('/tmp/cube.png'));
+occt.FS.unlink('/tmp/cube.png');
+occt.FS.unlink('/tmp/cube-thumb.glb');
+if (png.readUInt32BE(0) !== 0x89504e47) fail('thumbnail is not a PNG');
+const pngWidth = png.readUInt32BE(16);
+const pngHeight = png.readUInt32BE(20);
+if (pngWidth !== 128 || pngHeight !== 128) fail('thumbnail size mismatch ' + pngWidth + 'x' + pngHeight);
+const thumbnailMs = occt.GetLastThumbnailMs();
+if (typeof thumbnailMs !== 'number' || !(thumbnailMs > 0)) fail('GetLastThumbnailMs returned ' + thumbnailMs);
 occt._free(ptr);
 
-console.log(JSON.stringify({ ok: true, ms, glbBytes: glb.length, sha256: shaA, deterministic: true, ...stats }, null, 2));
+console.log(JSON.stringify({
+  ok: true, ms, glbBytes: glb.length, sha256: shaA, deterministic: true, ...stats,
+  thumbnail: { width: pngWidth, height: pngHeight, bytes: png.length, thumbnailMs: Math.round(thumbnailMs) }
+}, null, 2));

@@ -30,16 +30,26 @@ file (MAKE_DIRECTORY "${OcctOutputDir}")
 
 set (OcctLinkArgs)
 if (CONVERTER)
-	# MEMFS is used for the GLB output file, and the JS glue passes the input
-	# bytes as a _malloc'ed pointer.
+	# MEMFS is used for the GLB output / PNG files, and the JS glue passes the
+	# input bytes as a _malloc'ed pointer.
+	# The converter is used server-side in Node for large models (50-100 MB
+	# STEP/IGES): 4 GB is the wasm32 memory maximum and 64 MB C++ stack avoids
+	# stack overflow on deeply nested assemblies in the importers.  4 GB requires
+	# Node or a desktop browser with 64-bit wasm memory support.
 	list (APPEND OcctLinkArgs
 		"-sEXPORT_NAME=occtconvert"
 		"-sFORCE_FILESYSTEM=1"
 		"-sEXPORTED_FUNCTIONS=_malloc,_free"
 		"-sEXPORTED_RUNTIME_METHODS=FS"
+		"-sSTACK_SIZE=67108864"
+		"-sMAXIMUM_MEMORY=4294967296"
+		"-sINITIAL_MEMORY=268435456"
 	)
 else ()
-	list (APPEND OcctLinkArgs "-sEXPORT_NAME=occtimportjs")
+	list (APPEND OcctLinkArgs
+		"-sEXPORT_NAME=occtimportjs"
+		"-sSTACK_SIZE=10MB"
+	)
 endif ()
 
 foreach (OcctObject IN LISTS OcctObjects)
@@ -51,7 +61,6 @@ list (APPEND OcctLinkArgs
 	"-o" "${OUTPUT_JS}"
 	"-Oz"
 	"-sMODULARIZE=1"
-	"-sSTACK_SIZE=10MB"
 	"-sALLOW_MEMORY_GROWTH=1"
 	"--no-heap-copy"
 	"--bind"
