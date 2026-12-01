@@ -1,0 +1,64 @@
+name: rebuild-from-source
+
+# Full OCCT 8.0.2 -> WebAssembly rebuild on a hosted Linux runner.
+# Manual only: cold build is long (~1-2 h) because it compiles ~4,900 OCCT
+# translation units at -Oz. Use this to reproduce/refresh the committed dist/
+# artifacts; the normal verify workflow checks those artifacts cheaply.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: rebuild-wasm
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: importer
+            build_dir: build/wasm
+            base: occt-import-js
+            extra: ''
+          - variant: converter
+            build_dir: build/wasm-convert
+            base: occt-convert
+            extra: '-DOCCT_BUILD_CONVERTER=ON'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Emscripten 3.1.69
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: '3.1.69'
+
+      - name: Fetch pinned OCCT (V8_0_2)
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/fetch-occt.sh
+
+      - name: Configure
+        run: |
+          emcmake cmake -B "${{ matrix.build_dir }}" -DEMSCRIPTEN=1 \
+            -DCMAKE_BUILD_TYPE=Release ${{ matrix.extra }} .
+
+      - name: Build
+        run: emmake make -C "${{ matrix.build_dir }}" -j"$(nproc)"
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p dist
+          cp "${{ matrix.build_dir }}/Release/${{ matrix.base }}.js" dist/
+          cp "${{ matrix.build_dir }}/Release/${{ matrix.base }}.wasm" dist/
+          ls -l dist
+          ( cd dist && sha256sum "${{ matrix.base }}.js" "${{ matrix.base }}.wasm" )
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wasm-${{ matrix.variant }}
+          path: dist/${{ matrix.base }}.*
+          retention-days: 30

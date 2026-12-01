@@ -1,93 +1,32 @@
-name: build-wasm
+name: verify
 
-# Cold OCCT builds are long (~20-40 min), so this runs manually or on release tags
-# rather than on every push.
+# Fast gate: prove the committed artifacts are the ones the tests ran against.
+# The full from-source rebuild is a separate, manual workflow (rebuild.yml) because
+# a cold OCCT build takes 1-2 hours on a hosted runner.
 on:
-  workflow_dispatch:
   push:
-    tags:
-      - 'v*'
-
-concurrency:
-  group: build-wasm-${{ github.ref }}
-  cancel-in-progress: false
+  pull_request:
+  workflow_dispatch:
 
 jobs:
-  build:
-    name: build (${{ matrix.variant }})
+  verify:
+    name: artifacts + tests
     runs-on: ubuntu-latest
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - variant: importer
-            build_dir: build/wasm
-            base: occt-import-js
-            extra: ''
-          - variant: converter
-            build_dir: build/wasm-convert
-            base: occt-convert
-            extra: '-DOCCT_BUILD_CONVERTER=ON'
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Emscripten 3.1.69
-        uses: mymindstorm/setup-emsdk@v14
-        with:
-          version: '3.1.69'
-          actions-cache-folder: emsdk-cache-${{ matrix.variant }}
-
-      - name: Fetch pinned OCCT (V8_0_2)
-        run: |
-          chmod +x scripts/*.sh
-          ./scripts/fetch-occt.sh
-
-      - name: Configure
-        run: |
-          emcmake cmake -B "${{ matrix.build_dir }}" -DEMSCRIPTEN=1 \
-            -DCMAKE_BUILD_TYPE=Release ${{ matrix.extra }} .
-
-      - name: Build
-        run: emmake make -C "${{ matrix.build_dir }}" -j"$(nproc)"
-
-      - name: Collect artifacts
-        run: |
-          mkdir -p dist
-          cp "${{ matrix.build_dir }}/Release/${{ matrix.base }}.js" dist/
-          cp "${{ matrix.build_dir }}/Release/${{ matrix.base }}.wasm" dist/
-          ls -l dist
-          ( cd dist && sha256sum "${{ matrix.base }}.js" "${{ matrix.base }}.wasm" )
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wasm-${{ matrix.variant }}
-          path: dist/${{ matrix.base }}.*
-
-  test:
-    name: test + verify committed hashes
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
 
-      - name: Committed dist hashes (if files are committed)
+      - name: Verify committed artifact hashes
         run: |
-          if [ -f dist/SHA256SUMS ]; then
-            ( cd dist && sha256sum -c SHA256SUMS )
-          else
-            echo "no committed dist/SHA256SUMS (artifacts are build-only)"
-          fi
+          cd dist
+          sha256sum -c SHA256SUMS
 
-      - name: Importer test
+      - name: Importer test (STEP -> JSON meshes)
         run: node test/import.test.mjs
 
-      - name: Converter test
+      - name: Converter test (STEP -> GLB)
         run: node test/convert.test.mjs

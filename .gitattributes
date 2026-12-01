@@ -1,6 +1,10 @@
 * text=auto eol=lf
 
-dist/*.wasm binary
-dist/*.js text
+# committed wasm artifacts are opaque bytes; never normalise them
+dist/* -text
+
+# the checksum manifest is text; LF so `sha256sum -c` works on Linux/macOS
+dist/SHA256SUMS text eol=lf
+
 test/*.stp text
 test/*.brep text
