@@ -5,7 +5,7 @@ CAD pipeline. Two variants are produced from one project:
 
 | Variant | Artifacts | Purpose |
 |---|---|---|
-| **importer** (default) | `occt-import-js.js`, `occt-import-js.wasm` | STEP / IGES / BREP → JSON meshes (fork of [kovacsv/occt-import-js](https://github.com/kovacsv/occt-import-js), MIT) |
+| **importer** (default) | `occt-import-js.js`, `occt-import-js.wasm` | STEP / IGES / BREP → JSON meshes (fork of [kovacsv/occt-import-js](https://github.com/kovacsv/occt-import-js), LGPL-2.1) |
 | **converter** (`-DOCCT_BUILD_CONVERTER=ON`) | `occt-convert.js`, `occt-convert.wasm` | STEP / IGES bytes → **GLB** file (XCAF reader + tessellation + `RWGltf_CafWriter`), including assembly names/colours, optionally plus a **PNG thumbnail** rendered by a built-in CPU rasteriser (no OpenGL/Xvfb/browser) and/or a **binary/ASCII STL** |
 
 Both run in Node.js and in browsers (WebAssembly + `-fwasm-exceptions`).
@@ -18,7 +18,7 @@ Both run in Node.js and in browsers (WebAssembly + `-fwasm-exceptions`).
 | Emscripten SDK | **3.1.69** |
 | RapidJSON (converter only) | **v1.1.0** vendored at `third_party/rapidjson` (MIT) |
 | C++ standard | C++17 |
-| Wrapper base | `occt-import-js` fork (MIT), with OCCT 8 layout + converter patches |
+| Wrapper base | `occt-import-js` fork (LGPL-2.1), with OCCT 8 layout + converter patches |
 
 ## Prebuilt artifacts
 
@@ -221,7 +221,9 @@ avoid burning minutes on every push, because a cold OCCT build is ~20–40 minut
 
 ## Licensing
 
-- **Wrapper code** in this repository: MIT (see `LICENSE.md`), inherited from `occt-import-js`.
+- **Wrapper code** in this repository: LGPL-2.1 (see `LICENSE.md`), as inherited from
+  `occt-import-js`. It has no additional exception; the Open CASCADE exception covers OCCT only.
+  Changes from upstream are listed in `licenses/THIRD-PARTY-NOTICES.md`.
 - **OCCT**: LGPL-2.1 with the Open CASCADE exception (`licenses/`), or a commercial OCCT licence.
   Distributing the `.wasm` is distribution of an OCCT-derived work: keep the licence texts and the
   build/source offer in this repository with the artifact (LGPL §6-style relink/replace obligations;
