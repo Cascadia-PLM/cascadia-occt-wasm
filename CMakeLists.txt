@@ -158,6 +158,10 @@ if (EMSCRIPTEN)
 		-fexceptions
 		-fwasm-exceptions
 		-Wno-deprecated-declarations
+		# OCCT's assertions embed __FILE__. Without this the absolute path of the
+		# checkout lands in the .wasm and the artifact hash depends on where it was
+		# built; mapping the source root to "." makes the output path-independent.
+		"-ffile-prefix-map=${CMAKE_SOURCE_DIR}=."
 		$<$<CONFIG:Debug>:-gsource-map>
 		$<$<CONFIG:Release>:-Oz>
 	)
